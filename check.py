@@ -1,8 +1,9 @@
 """Read-only smoke checks on synthetic tokens. No optimizer, datasets or output files."""
+import json
 import xml.etree.ElementTree as ET
 from model import (SEED, W, batch, views, transpose, targets, components, gram, gram_loss,
-                   init_reader, mx, np, VERSION, ROOT)
-from compose import (motif_events, candidates, diffuse, reference, collapse, compose, musicxml)
+                   init_reader, mx, np, VERSION as READER_VERSION, ROOT)
+from compose import (VERSION, motif_events, candidates, diffuse, reference, collapse, compose, musicxml)
 
 
 class Fixture:
@@ -16,6 +17,7 @@ class Fixture:
 
 def check():
     assert (ROOT/'VERSION').read_text().strip() == VERSION
+    assert READER_VERSION == '0.1.3'
     m = init_reader(None)
     m.eval()
     db = Fixture()
@@ -61,7 +63,18 @@ def check():
         for v in ('1','2'):
             assert sum(int(e.findtext('duration')) for e in bar.findall('note')
                        if e.findtext('voice') == v) == 16
-    print('Aria',VERSION,'forward and masking, causality, diffusion, fixed motif, MusicXML OK')
+    spec = json.loads((ROOT/'example-structure.json').read_text())
+    spec.pop('reference')
+    spec['continuity'] = 0.
+    score, plan = compose(m, style_score=db.piece(0), **spec)
+    assert len(score) == 128 and len(plan['diagnostics']) == 7
+    tv = plan['contrasts'][0]['tv_by_future_slot']
+    np.testing.assert_allclose(tv[:5], 0., atol=1e-12)
+    assert tv[5] > 0 and plan['reader_version'] == READER_VERSION
+    json.dumps(plan, allow_nan=False)
+    _, classic = compose(m, motif, db.piece(0), slots=4, links=[(0, 3)], planner='classic')
+    assert classic['path'] == path
+    print('Aria',VERSION,'forward and masking, causality, diffusion, delayed response, classic mode, fixed motif, MusicXML OK')
 
 
 if __name__ == '__main__':

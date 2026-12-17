@@ -1,0 +1,13 @@
+{
+  "motif": [[60, 4], [62, 4], [64, 4], [60, 4]],
+  "reference": 10,
+  "slots": 8,
+  "seed": 42,
+  "strength": 1.0,
+  "planner": "structure",
+  "links": [[0, 4], [1, 7]],
+  "echoes": [[1, 7]],
+  "echo_mix": 0.25,
+  "continuity": 0.65,
+  "contrasts": [[1, 0, 14]]
+}

@@ -3,16 +3,13 @@ import argparse
 import json
 from pathlib import Path
 import xml.etree.ElementTree as ET
-from model import (Corpus, SEED, VERSION, BOS, SPAN, WINDOW, init_reader, l2, mx, np)
+from model import (Corpus, SEED, VERSION as READER_VERSION, BOS, SPAN, WINDOW, init_reader, l2, mx, np)
 from material import unpack
+from planner import (make_plan, normalize, position_graph, recall_sources,
+                     shape_affinity, softmax, spread, style_terms)
 
 
-def normalize(a):
-    return a / a.sum(axis=-1, keepdims=True)
-
-
-def softmax(x):
-    return normalize(np.exp(x-x.max(axis=-1, keepdims=True)))
+VERSION = Path(__file__).with_name('VERSION').read_text().strip()
 
 
 def motif_events(events):
@@ -55,19 +52,16 @@ def candidates(events):
     return np.stack(list(out.values()))
 
 
-def diffuse(model, options, slots, links=()):
-    """A lazy random walk on the product of a score graph and a motif graph."""
-    if not 2 <= slots <= 64:
-        raise ValueError('slots must be 2..64')
-    notes = mx.array(np.stack([options,np.zeros_like(options)],axis=-1))
+def similarity_graph(model, options):
+    notes = mx.array(np.stack([options, np.zeros_like(options)], axis=-1))
     z = np.asarray(l2(model.features(notes).mean(1))).astype('f8')
-    similarity = softmax((z @ z.T) / 0.08)
-    graph = np.eye(slots) + np.eye(slots,k=1) + np.eye(slots,k=-1)
-    for a,b in links:
-        if not (0 <= a < slots and 0 <= b < slots):
-            raise ValueError('invalid link')
-        graph[a,b] = graph[b,a] = 1
-    graph = normalize(graph)
+    return softmax((z @ z.T) / 0.08)
+
+
+def diffuse(model, options, slots, links=()):
+    """The v0.1.3 lazy random walk, retained for paired comparisons."""
+    graph = position_graph(slots, links)
+    similarity = similarity_graph(model, options)
     p = np.full((slots, len(options)), 1.0 / len(options))
     p[0] = np.eye(len(options))[0]
     for _ in range(2*slots):
@@ -102,21 +96,9 @@ def reference(score):
 
 def collapse(prior, options, style, strength, rng):
     """Forward filtering / backward sampling. All slots influence the sampled path."""
-    if not 0 <= strength <= 4:
-        raise ValueError('style must be in [0,4]')
-    pc, motion, rhythm = (np.log(a) for a in style[:3])
-    starts, ends, score = [], [], []
-    for x in options:
-        pitches, lengths = traits(x)
-        starts.append(pitches[0])
-        ends.append(pitches[-1])
-        logp = pc[pitches%12].mean()
-        if len(lengths):
-            logp += (motion[np.diff(pitches)+87] + rhythm[lengths]).mean()
-        score.append(logp)
-    bridge = strength*motion[np.subtract.outer(starts,ends).T + 87]
+    unary, bridge = style_terms(options, style, strength)
     transitions = np.exp(bridge-bridge.max())
-    emission = prior*softmax(strength*np.asarray(score))
+    emission = prior*softmax(unary)
     forward = [normalize(emission[0])]
     for row in emission[1:]:
         forward.append(normalize((forward[-1] @ transitions)*row))
@@ -244,16 +226,52 @@ def musicxml(score):
 
 
 def compose(model, motif, style_score, slots=8, strength=1.0, seed=SEED, links=(),
-            downbeat=True):
+            downbeat=True, planner='structure', echoes=None, echo_mix=0.25,
+            continuity=0.65, contrasts=()):
     options = candidates(motif)
-    prior = diffuse(model, options, slots, links)
     style = reference(style_score)
     rng = np.random.default_rng(seed)
-    path = collapse(prior,options,style,strength,rng)
-    result = accompany(model,options[path].flatten(),style,strength,rng,downbeat)
-    return result, dict(version=VERSION, seed=seed, strength=strength, links=links,
-                        downbeat=downbeat, candidates=options.tolist(),
-                        prior=prior.tolist(), path=path)
+    record = dict(version=VERSION, reader_version=READER_VERSION, planner=planner,
+                  seed=seed, strength=strength, links=links, downbeat=downbeat,
+                  candidates=options.tolist())
+    if planner == 'classic':
+        if echoes is not None or contrasts or echo_mix != 0.25 or continuity != 0.65:
+            raise ValueError('echoes, echo_mix, continuity and contrasts require structure')
+        prior = diffuse(model, options, slots, links)
+        path = collapse(prior, options, style, strength, rng)
+    elif planner == 'structure':
+        graph = position_graph(slots, links)
+        sources = recall_sources(slots, links, echoes)
+        affinity = shape_affinity(options)
+        similarity = similarity_graph(model, options)
+        prior = spread(graph, normalize(similarity * np.exp(affinity)))
+        unary, bridge = style_terms(options, style, strength)
+        policy = make_plan(prior, unary, bridge, affinity, sources,
+                           echo_mix=echo_mix, continuity=continuity)
+        comparisons = []
+        for t, a, b in contrasts:
+            tv = policy.influence(t, a, b)
+            comparisons.append(dict(slot=t, a=a, b=b, tv_by_future_slot=tv.tolist()))
+        path, diagnostics = policy.draw(rng)
+        record.update(echo_sources=sources, echo_mix=echo_mix, continuity=continuity,
+                      diagnostics=diagnostics, contrasts=comparisons)
+    else:
+        raise ValueError("planner must be 'classic' or 'structure'")
+    result = accompany(model, options[path].flatten(), style, strength, rng, downbeat)
+    record.update(prior=prior.tolist(), path=path)
+    return result, record
+
+
+def load_student(path):
+    """Composition changes do not change the v0.1.3 reader checkpoint format."""
+    weights, metadata = mx.load(str(path), return_metadata=True)
+    state = json.loads(metadata['state'])
+    if state['config']['version'] != READER_VERSION:
+        raise ValueError('unexpected checkpoint')
+    net = init_reader(None)
+    net.load_weights([(k[8:], v) for k, v in weights.items() if k.startswith('student.')])
+    net.eval()
+    return net, state['steps']
 
 
 if __name__ == '__main__':
@@ -263,19 +281,13 @@ if __name__ == '__main__':
     parser.add_argument('--out',type=Path,required=True)
     args = parser.parse_args()
     spec = json.loads(args.spec.read_text())
-    net = init_reader(None)
-    weights, metadata = mx.load(str(args.checkpoint),return_metadata=True)
-    state = json.loads(metadata['state'])
-    if state['config']['version'] != VERSION:
-        raise ValueError('unexpected checkpoint')
-    net.load_weights([(k[8:],v) for k,v in weights.items() if k.startswith('student.')])
-    net.eval()
+    net, steps = load_student(args.checkpoint)
     db = Corpus('train')
     index = spec.pop('reference')
     if not 0 <= index < len(db.dual):
         parser.error('invalid training reference')
     result, record = compose(net,style_score=db.piece(index),**spec)
-    record.update(reference=index, steps=state['steps'])
+    record.update(reference=index, steps=steps)
     args.out.mkdir(parents=True,exist_ok=False)
     (args.out/'score.musicxml').write_bytes(musicxml(result))
     (args.out/'plan.json').write_text(json.dumps(record,indent=2))
