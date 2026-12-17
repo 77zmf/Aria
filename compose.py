@@ -1,10 +1,13 @@
 """Motif graph diffusion, reference-conditioned path sampling and causal accompaniment."""
 import argparse
+import copy
 import json
 from pathlib import Path
 import xml.etree.ElementTree as ET
 from model import (Corpus, SEED, VERSION as READER_VERSION, BOS, SPAN, WINDOW, init_reader, l2, mx, np)
 from material import unpack
+from revision import RevisionReader, VERSION as REVISION_VERSION
+from edit import reconsider
 from planner import (make_plan, normalize, position_graph, recall_sources,
                      shape_affinity, softmax, spread, style_terms)
 
@@ -227,11 +230,19 @@ def musicxml(score):
 
 def compose(model, motif, style_score, slots=8, strength=1.0, seed=SEED, links=(),
             downbeat=True, planner='structure', echoes=None, echo_mix=0.25,
-            continuity=0.65, contrasts=()):
+            continuity=0.65, contrasts=(), passes=None, margin=0.15):
+    revision = isinstance(model, RevisionReader)
+    if passes is None:
+        passes = 2 if revision and planner == 'structure' else 0
+    if type(passes) is not int or not 0 <= passes <= 8 or not 0 <= margin <= 10:
+        raise ValueError('passes must be an integer in 0..8 and margin in 0..10')
+    if passes and (not revision or planner != 'structure'):
+        raise ValueError('editing requires v0.1.5 weights and the structure planner')
     options = candidates(motif)
     style = reference(style_score)
     rng = np.random.default_rng(seed)
-    record = dict(version=VERSION, reader_version=READER_VERSION, planner=planner,
+    record = dict(version=REVISION_VERSION if revision else VERSION,
+                  reader_version=REVISION_VERSION if revision else READER_VERSION, planner=planner,
                   seed=seed, strength=strength, links=links, downbeat=downbeat,
                   candidates=options.tolist())
     if planner == 'classic':
@@ -257,18 +268,35 @@ def compose(model, motif, style_score, slots=8, strength=1.0, seed=SEED, links=(
                       diagnostics=diagnostics, contrasts=comparisons)
     else:
         raise ValueError("planner must be 'classic' or 'structure'")
-    result = accompany(model, options[path].flatten(), style, strength, rng, downbeat)
+    bass_seed = copy.deepcopy(rng.bit_generator.state)
+
+    def realize(selected):
+        rng.bit_generator.state = copy.deepcopy(bass_seed)
+        return accompany(model, options[selected].flatten(), style, strength, rng, downbeat)
+
+    result = realize(path)
+    if revision:
+        record.update(draft_path=list(path), passes=passes, margin=margin, edits=[])
+        if passes:
+            record['draft_diagnostics'] = record.pop('diagnostics')
+            record['draft_contrasts'] = record.pop('contrasts')
+            result, path, edits = reconsider(model, result, options, policy, path, realize, passes, margin)
+            record['edits'] = edits
     record.update(prior=prior.tolist(), path=path)
     return result, record
 
 
 def load_student(path):
-    """Composition changes do not change the v0.1.3 reader checkpoint format."""
+    """Dispatch by reader schema. Reject a resume checkpoint without a student."""
     weights, metadata = mx.load(str(path), return_metadata=True)
     state = json.loads(metadata['state'])
-    if state['config']['version'] != READER_VERSION:
-        raise ValueError('unexpected checkpoint')
-    net = init_reader(None)
+    version = state['config'].get('version')
+    if version == READER_VERSION:
+        net = init_reader(None)
+    elif version == REVISION_VERSION:
+        net = RevisionReader()
+    else:
+        raise ValueError('use the exported student weights for one arm')
     net.load_weights([(k[8:], v) for k, v in weights.items() if k.startswith('student.')])
     net.eval()
     return net, state['steps']
