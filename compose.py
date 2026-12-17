@@ -128,13 +128,20 @@ def collapse(prior, options, style, strength, rng):
     return path
 
 
-def accompany(model, upper, style, strength, rng):
-    """Condition only the bass head on the chosen soprano and the realized past."""
+def accompany(model, upper, style, strength, rng, downbeat=True):
+    """Condition only the bass head on the chosen soprano and the realized past.
+
+    downbeat=True makes every measure's first cell a new bass attack (no rest, no hold
+    carried over from the previous measure). Without it the bass head, whose rest action competes
+    with attacks spread over many keys, tends to rest once and then rest for good.
+    While the soprano rests the bass keeps holding whatever it was playing."""
     score = np.zeros((len(upper),2), np.int32)
     score[:,0] = upper
     choices = np.arange(90)
     for t, token in enumerate(upper):
         if token == 0:
+            before = int(score[t-1,1]) if t else 0
+            score[t,1] = (before-1)%88+89 if before else 0
             continue
         start = max(0,(t//SPAN - WINDOW//SPAN+1)*SPAN)
         j = t-start
@@ -160,6 +167,11 @@ def accompany(model, upper, style, strength, rng):
         logits[keys >= pitch] = -np.inf
         if not before:
             logits[1] = -np.inf
+        if downbeat and t % 16 == 0:
+            logits[:2] = -np.inf
+        if not np.isfinite(logits).any():
+            # Soprano at the bottom of the piano: nothing fits below it.
+            continue
         a = int(rng.choice(90,p=softmax(logits)))
         score[t,1] = (before-1)%88+89 if a == 1 else max(0,a-1)
     return score
@@ -231,15 +243,17 @@ def musicxml(score):
     return ET.tostring(root, encoding='utf-8', xml_declaration=True)
 
 
-def compose(model, motif, style_score, slots=8, strength=1.0, seed=SEED, links=()):
+def compose(model, motif, style_score, slots=8, strength=1.0, seed=SEED, links=(),
+            downbeat=True):
     options = candidates(motif)
     prior = diffuse(model, options, slots, links)
     style = reference(style_score)
     rng = np.random.default_rng(seed)
     path = collapse(prior,options,style,strength,rng)
-    result = accompany(model,options[path].flatten(),style,strength,rng)
+    result = accompany(model,options[path].flatten(),style,strength,rng,downbeat)
     return result, dict(version=VERSION, seed=seed, strength=strength, links=links,
-                        candidates=options.tolist(), prior=prior.tolist(), path=path)
+                        downbeat=downbeat, candidates=options.tolist(),
+                        prior=prior.tolist(), path=path)
 
 
 if __name__ == '__main__':
