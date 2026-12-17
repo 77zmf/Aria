@@ -2,8 +2,8 @@
 from paths import ROOT, INIT
 import json
 from dataclasses import dataclass
-from notes import (Aria, Corpus, BOS, EOS, SPAN, WINDOW, W, actions, np, mx, nn,
-                   optim, tree_flatten, tree_unflatten, RUN)
+from notes import (Aria, Corpus, BOS, EOS, SPAN, WINDOW, W, actions, passages, pack,
+                   np, mx, nn, optim, tree_flatten, tree_unflatten, RUN)
 
 VERSION = '0.1.3'
 SEED = 131303
@@ -207,8 +207,39 @@ def components(student, b, target):
 COEFFICIENTS = (1.0, 0.10, 0.15, 0.5)
 
 
-def loss(student, b, target):
-    return (components(student, b, target) * mx.array(COEFFICIENTS)).sum()
+def loss(student, b, target, gram_on=1.0):
+    # gram_on=0 until the anchor has been refreshed once; the initial anchor is random.
+    weights = mx.array(COEFFICIENTS) * mx.array([1.0, 1.0, 1.0, gram_on])
+    return (components(student, b, target) * weights).sum()
+
+
+def evaluate(model, db, rows_per_call=32):
+    """Next-step cross entropy and accuracy over every target of every piece in db."""
+    total, count, hits = np.zeros(2), np.zeros(2), np.zeros(2)
+    rows = []
+
+    def flush():
+        x, u, y = pack(rows)
+        for i, z in enumerate(model(x, u)):
+            t = y[:, :, i]
+            keep = np.asarray(t >= 0)
+            ce = np.asarray(nn.losses.cross_entropy(z, mx.maximum(0, t)))
+            total[i] += ce[keep].sum()
+            count[i] += keep.sum()
+            hits[i] += (np.asarray(z.argmax(-1)) == np.asarray(t))[keep].sum()
+        rows.clear()
+
+    for i in range(len(db.dual)):
+        for r in passages(db.piece(i), db.dual[i], WINDOW):
+            rows.append(r)
+            if len(rows) == rows_per_call:
+                flush()
+    if rows:
+        flush()
+    ce = total / np.maximum(1, count)
+    return dict(upper_ce=float(ce[0]), lower_ce=float(ce[1]), ce=float(ce.mean()),
+                upper_acc=float(hits[0] / max(1, count[0])),
+                lower_acc=float(hits[1] / max(1, count[1])))
 
 
 def flat(model):

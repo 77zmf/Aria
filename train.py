@@ -7,12 +7,16 @@ import os
 import fcntl
 from pathlib import Path
 from model import (ROOT, RUN, VERSION, SEED, INIT, Corpus, Reader, init_reader, flat,
-                   copy_weights, targets, batch, loss, mx, nn, np, optim, tree_flatten,
-                   tree_unflatten, COEFFICIENTS)
+                   copy_weights, targets, batch, loss, evaluate, mx, nn, np, optim,
+                   tree_flatten, tree_unflatten, COEFFICIENTS)
+from notes import DEVICE
 
 EMA = 0.996
 ANCHOR_PERIOD = 512
-BATCH = 6
+BATCH = 32
+PEAK_LR = 0.0015
+WARMUP = 500
+HORIZON = 50000
 
 
 def lineage():
@@ -60,19 +64,55 @@ def restore(path, nets, opt, config):
     return state['steps']
 
 
-def run(out, steps, cpu, baseline):
+def schedule():
+    # Linear warmup, then cosine decay to 5% of the peak at HORIZON; constant afterwards.
+    return optim.join_schedules(
+        [optim.linear_schedule(PEAK_LR * 0.01, PEAK_LR, WARMUP),
+         optim.cosine_decay(PEAK_LR, HORIZON - WARMUP, PEAK_LR * 0.05)], [WARMUP])
+
+
+def validate(out, student, valid, step):
+    """Valid-set metrics to valid.jsonl. Keeps the best student by mean cross entropy."""
+    student.eval()
+    result = dict(step=step, **{k: round(v, 5) for k, v in evaluate(student, valid).items()})
+    student.train()
+    with (out / 'valid.jsonl').open('a') as f:
+        f.write(json.dumps(result) + '\n')
+    print(json.dumps(dict(valid=result)), flush=True)
+    return result
+
+
+def run(out, steps, cpu, baseline, every):
     config = dict(version=VERSION, inputs=lineage(), seed=SEED, baseline=baseline,
-                  batch=BATCH, weights=list(COEFFICIENTS), ema=EMA, refresh=ANCHOR_PERIOD)
+                  batch=BATCH, weights=list(COEFFICIENTS), ema=EMA, refresh=ANCHOR_PERIOD,
+                  lr=dict(peak=PEAK_LR, warmup=WARMUP, horizon=HORIZON, decay=0.01),
+                  gram_after=ANCHOR_PERIOD)
     path = out / 'state.safetensors'
     db = Corpus('train')
+    valid = Corpus('valid')
     n = len(db.dual)
     if n < BATCH:
-        raise ValueError('Need at least six training scores')
+        raise ValueError(f'Need at least {BATCH} training scores')
     nets = models()
     student, teacher, anchor = nets
-    opt = optim.AdamW(learning_rate=0.00015, weight_decay=0.01)
+    opt = optim.AdamW(learning_rate=schedule(), weight_decay=0.01)
     step = restore(path, nets, opt, config) if path.exists() else 0
+    best_path = out / 'best.safetensors'
+    best = None
+    if (out / 'valid.jsonl').exists():
+        past = [json.loads(l) for l in (out / 'valid.jsonl').read_text().splitlines() if l]
+        past = [r for r in past if r['step'] <= step]
+        best = min((r['ce'] for r in past), default=None)
     gradient = nn.value_and_grad(student, loss)
+    log = (out / 'train.jsonl').open('a')
+
+    def note(**record):
+        record['time'] = round(time.time(), 2)
+        log.write(json.dumps(record) + '\n')
+        log.flush()
+        print(json.dumps(record), flush=True)
+
+    note(device=DEVICE, step=step, target=step + steps, batch=BATCH)
     epoch = -1
     stop = step + steps
     while step < stop and not (out / 'PAUSE').exists():
@@ -84,7 +124,7 @@ def run(out, steps, cpu, baseline):
         ids = order[index*BATCH:(index+1)*BATCH]
         b = batch(db, ids, SEED + 1000000 + step)
         answer = None if baseline else targets(teacher, anchor, b)
-        value, grads = gradient(student, b, answer)
+        value, grads = gradient(student, b, answer, float(step >= ANCHOR_PERIOD))
         grads, norm = optim.clip_grad_norm(grads, 1.0)
         mx.eval(value, norm, grads)
         if not np.isfinite([value.item(), norm.item()]).all():
@@ -96,9 +136,15 @@ def run(out, steps, cpu, baseline):
             copy_weights(teacher, student, EMA)
             if step % ANCHOR_PERIOD == 0:
                 copy_weights(anchor, teacher)
-        if step == stop or step % 25 == 0 or step == 1:
+        if step == stop or step % 100 == 0 or step == 1:
             write_checkpoint(path, nets, opt, config, step)
-            print(json.dumps(dict(step=step, epoch=e, loss=value.item())), flush=True)
+        if step % 20 == 0 or step == stop or step == 1:
+            note(step=step, epoch=e, loss=round(value.item(), 5), lr=float(opt.learning_rate))
+        if step % every == 0 or step == stop:
+            result = validate(out, student, valid, step)
+            if best is None or result['ce'] < best:
+                best = result['ce']
+                write_checkpoint(best_path, nets, opt, config, step)
         delay = (time.process_time()-used)/cpu - (time.monotonic()-wall)
         if delay > 0:
             time.sleep(delay)
@@ -109,11 +155,13 @@ def run(out, steps, cpu, baseline):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--steps', type=int, required=True, help='additional steps to run')
-    parser.add_argument('--cpu', type=float, default=0.08, help='fraction of one CPU core')
+    parser.add_argument('--cpu', type=float, default=1.0,
+                        help='fraction of one CPU core for the host process (throttles by sleeping)')
     parser.add_argument('--baseline', action='store_true', help='autoregression only')
+    parser.add_argument('--every', type=int, default=500, help='validate every N steps')
     args = parser.parse_args()
-    if args.steps <= 0 or not 0 < args.cpu <= 1.0:
-        parser.error('Specify positive steps and a CPU fraction in (0,1].')
+    if args.steps <= 0 or not 0 < args.cpu <= 1.0 or args.every <= 0:
+        parser.error('Specify positive steps and --every, and a CPU fraction in (0,1].')
     name = 'baseline' if args.baseline else 'distill'
     directory = ROOT / 'runs' / name
     directory.mkdir(parents=True, exist_ok=True)
@@ -121,4 +169,4 @@ if __name__ == '__main__':
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if (directory / 'PAUSE').exists():
             raise SystemExit('Paused')
-        run(directory, args.steps, args.cpu, args.baseline)
+        run(directory, args.steps, args.cpu, args.baseline, args.every)

@@ -4,11 +4,14 @@ for var in ('VECLIB_MAXIMUM_THREADS','OPENBLAS_NUM_THREADS','OMP_NUM_THREADS','M
     os.environ[var]='1'
 from material import *
 import mlx.core as mx
-mx.set_default_device(mx.cpu)
+# ARIA_DEVICE=cpu 退回旧的单核 CPU 后端。默认用 Apple 芯片的 GPU。
+DEVICE=os.environ.get('ARIA_DEVICE','gpu')
+if DEVICE not in ('cpu','gpu'):raise ValueError('ARIA_DEVICE must be cpu or gpu')
+mx.set_default_device(mx.gpu if DEVICE=='gpu' else mx.cpu)
 import mlx.nn as nn
 import mlx.optimizers as optim
 from mlx.utils import tree_flatten,tree_unflatten
-mx.set_cache_limit(24*1024**2)
+mx.set_cache_limit((512 if DEVICE=='gpu' else 24)*1024**2)
 SEED=131218
 BOS=177
 EOS=90
