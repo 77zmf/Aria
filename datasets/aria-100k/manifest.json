@@ -1,0 +1,101 @@
+{
+  "dataset": "Aria-100k",
+  "source": "https://doi.org/10.5281/zenodo.15571083",
+  "splits": {
+    "train": {
+      "scores": 100000,
+      "cells": 46395998,
+      "work_groups": 16514,
+      "licenses": {
+        "publicdomain": 92820,
+        "cc-zero": 7180
+      }
+    },
+    "valid": {
+      "scores": 128,
+      "cells": 79808,
+      "work_groups": 128,
+      "licenses": {
+        "cc-zero": 84,
+        "publicdomain": 44
+      }
+    },
+    "test": {
+      "scores": 512,
+      "cells": 325956,
+      "work_groups": 512,
+      "licenses": {
+        "publicdomain": 196,
+        "cc-zero": 316
+      }
+    }
+  },
+  "archives": {
+    "aria-100k.zip": {
+      "bytes": 23269329,
+      "sha256": "2c3609134deab3f80f190d6028397cd21d54b4dab3c062bb5133116b434493cf"
+    },
+    "scores.sqlite.xz": {
+      "bytes": 38760840,
+      "sha256": "4c68b411a48a0ed01d951d39fdd745dded4f7934c56bb2ebe0ffa1f7362d0e5c"
+    }
+  },
+  "files": {
+    "实验/11 十万首曲库/数据/test.csv": {
+      "bytes": 105692,
+      "sha256": "c4554cd3185104c7ed7a37f2b8cc0d173963964231ce6d9a20a66b58fc707a49"
+    },
+    "实验/11 十万首曲库/数据/train.csv": {
+      "bytes": 20822344,
+      "sha256": "f351ac88196a1e4a5911dd487a6b060abc01713174375067efe1497b579a9740"
+    },
+    "实验/11 十万首曲库/数据/valid.csv": {
+      "bytes": 26446,
+      "sha256": "80fa3da4fa350986d820502fffd7bc8ad84ca5a5b7df614ff7ecc94cb48db0d4"
+    },
+    "实验/11 十万首曲库/数据/旋律重合.json": {
+      "bytes": 6030,
+      "sha256": "924b7d9b32960c4bd79f07cdd9866cf27a1212d0f6605f818b96fde5b771451b"
+    },
+    "实验/11 十万首曲库/数据/来源统计.json": {
+      "bytes": 107,
+      "sha256": "064b4dbeab9a6fcd9963b7b3a57746ce7895f50323b872bccb9802925bd9e3ed"
+    },
+    "实验/11 十万首曲库/数据/筛选结果.json": {
+      "bytes": 1341,
+      "sha256": "e0454ddfcd0ec8e96d9dd49d21d6a2ab478357afd5d90730ae9a4d33f85a4027"
+    },
+    "实验/13 音符关系/运行/test.index.npz": {
+      "bytes": 5128,
+      "sha256": "def9376fd5b3e9bccf1a991ce0045960902105601d5bc516e426220d1fc624d4"
+    },
+    "实验/13 音符关系/运行/test.notes": {
+      "bytes": 651912,
+      "sha256": "e6088e4523fdd85196603c0a393f69b04a78e3cebcf87ca840fb2242b8656892"
+    },
+    "实验/13 音符关系/运行/train.index.npz": {
+      "bytes": 900520,
+      "sha256": "870bcfe890f13bf9260666cb95e1d2d789fb7c4cc4c55c45b3883c4b3ee4a6ce"
+    },
+    "实验/13 音符关系/运行/train.notes": {
+      "bytes": 92791996,
+      "sha256": "b7a0dd8dd9f25048fbe5ddb1293ac0c6d3f9ba8b004b902b9216c792b852eab7"
+    },
+    "实验/13 音符关系/运行/valid.index.npz": {
+      "bytes": 1672,
+      "sha256": "cb989fb5b3073892a38f77a13c301eefcae8869f1624c2ce09302a8219dc536e"
+    },
+    "实验/13 音符关系/运行/valid.notes": {
+      "bytes": 159616,
+      "sha256": "31dba404de402b6b181319434b0a644ab40b29814b445f313be6d9099482a01b"
+    },
+    "实验/13 音符关系/运行/数据.json": {
+      "bytes": 448,
+      "sha256": "c36db318836a18c1c9dccaf1f735a25ccb09b8a57ff4bcd346e982d6579398a0"
+    },
+    "实验/11 十万首曲库/数据/曲谱.sqlite": {
+      "bytes": 338571264,
+      "sha256": "86b1b918a80454830a0376af162dd1947eb813850c81d8f7609d1e7304378a3f"
+    }
+  }
+}
